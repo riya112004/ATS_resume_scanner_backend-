@@ -46,6 +46,16 @@ async def extract_text_from_file(file_path: str = None, file_content: bytes = No
         return await extract_image_text_with_ocr(file_path, file_content)
     elif ext == ".docx":
         return await extract_text_from_docx(file_path, file_content)
+    elif ext == ".txt":
+        if file_content is None:
+            with open(file_path, "rb") as text_file:
+                file_content = text_file.read()
+        if file_content.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return file_content.decode("utf-16")
+        try:
+            return file_content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return file_content.decode("cp1252")
     elif ext == ".doc":
         raise ValueError(".doc format is not yet supported. Please use .docx or .pdf.")
     else:

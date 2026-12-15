@@ -58,4 +58,20 @@ async def convert_to_pdf(file_path: str, filename: str):
             logger.error(f"DOCX to PDF failed for {filename}: {e}")
             return file_path, filename
 
+    if ext == ".txt":
+        from fpdf import FPDF
+        from recruiter.utils.extractor import extract_text_from_file
+
+        text = await extract_text_from_file(file_path=file_path, filename=filename)
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_auto_page_break(auto=True, margin=15)
+        pdf.set_font("Helvetica", "", 11)
+        safe_text = text.encode("latin-1", "replace").decode("latin-1")
+        pdf.multi_cell(0, 5, safe_text, new_x="LMARGIN", new_y="NEXT")
+        pdf.output(pdf_path)
+        os.remove(file_path)
+        logger.info(f"Converted {filename} to {pdf_filename}")
+        return pdf_path, pdf_filename
+
     return file_path, filename
