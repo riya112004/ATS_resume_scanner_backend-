@@ -4,6 +4,7 @@ import time
 import uuid
 import shutil
 import logging
+from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Query
 from recruiter.core.config import settings
@@ -139,7 +140,7 @@ async def analyze_seeker_resume(
                 "extracted_data": parsed.dict(),
                 "embedding": embedding,
                 "raw_content": raw_text,
-                "updated_at": uuid.uuid4().hex
+                "updated_at": datetime.now(timezone.utc)
             })
             logger.info(f"[{request_id}] STEP 6 - Resume saved to recruiter collection.")
 

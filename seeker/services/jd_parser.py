@@ -1,5 +1,4 @@
 import json
-from typing import List
 from openai import AsyncOpenAI
 from seeker.models.analysis_schema import ParsedJD
 from recruiter.core.config import settings

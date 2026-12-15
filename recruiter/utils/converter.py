@@ -1,7 +1,6 @@
 import os
 import logging
 from PIL import Image
-from recruiter.core.config import settings
 
 logger = logging.getLogger("converter")
 

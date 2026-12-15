@@ -1,6 +1,6 @@
 import os
 import io
-import fitz  # PyMuPDF
+import pymupdf as fitz
 fitz.TOOLS.mupdf_warnings(False)  # suppress MuPDF xref errors
 import pytesseract
 from PIL import Image

@@ -19,6 +19,11 @@ class Settings:
     
     # Model Configurations
     AI_MODEL: str = "gpt-4o-mini"
+    # USD per 1M tokens for AI_MODEL (OpenAI list price for gpt-4o-mini).
+    # Used only to report the cost of each parse; update if the model or price changes.
+    AI_INPUT_COST_PER_1M: float = float(os.getenv("AI_INPUT_COST_PER_1M", "0.15"))
+    AI_CACHED_INPUT_COST_PER_1M: float = float(os.getenv("AI_CACHED_INPUT_COST_PER_1M", "0.075"))
+    AI_OUTPUT_COST_PER_1M: float = float(os.getenv("AI_OUTPUT_COST_PER_1M", "0.60"))
 
     # Batch Processing
     CHUNK_SIZE: int = 200

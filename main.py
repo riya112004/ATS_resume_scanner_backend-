@@ -6,8 +6,6 @@ from seeker.api.endpoints import router as seeker_router
 from recruiter.core.database import db
 from recruiter.core.config import settings
 from contextlib import asynccontextmanager
-import os
-from fastapi.responses import Response, FileResponse
 from starlette.formparsers import MultiPartParser
 
 MultiPartParser.max_files = 5000
@@ -16,6 +14,9 @@ MultiPartParser.max_files = 5000
 async def lifespan(app: FastAPI):
     # Startup: Connect to DB
     db.connect_to_mongo()
+    # Load the embedding model now (~6s) instead of during the first search request.
+    from recruiter.services.embeddings import embedding_service
+    await embedding_service.generate_embedding("warm up")
     yield
     # Shutdown: Close DB
     db.close_mongo_connection()
@@ -37,18 +38,6 @@ app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads"
 # Include API routes
 app.include_router(api_router, prefix="/api")
 app.include_router(seeker_router, prefix="/seeker-api")
-
-@app.get("/favicon.ico", include_in_schema=False)
-async def favicon():
-    return Response(status_code=204)
-
-@app.get("/")
-async def root():
-    return FileResponse(os.path.join("recruiter/static", "index.html"))
-
-@app.get("/seeker")
-async def seeker_root():
-    return FileResponse(os.path.join("seeker/static", "index.html"))
 
 if __name__ == "__main__":
     import uvicorn

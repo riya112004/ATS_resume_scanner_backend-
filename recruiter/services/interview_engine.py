@@ -1,18 +1,11 @@
 import json
-import hashlib
 import uuid
-import random
 import logging
-from typing import List, Optional, Dict, Any
 from datetime import datetime
 from openai import AsyncOpenAI
 from recruiter.core.config import settings
-from recruiter.core.database import db
-from recruiter.services.embeddings import embedding_service
 
 logger = logging.getLogger("interview_engine")
-
-CACHE_SIMILARITY_THRESHOLD = 0.90
 
 class InterviewSession:
     def __init__(self, session_id: str, candidate_name: str, resume_id: str,
@@ -32,63 +25,6 @@ class InterviewSession:
 class InterviewEngine:
     def __init__(self):
         self.client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-
-    async def _compute_jd_hash(self, jd_text: str) -> str:
-        return hashlib.sha256(jd_text.encode("utf-8")).hexdigest()
-
-    async def _check_cache(self, jd_text: str, level: str) -> Optional[list]:
-        jd_hash = await self._compute_jd_hash(jd_text)
-        exact = await db.db["interview_cache"].find_one({
-            "jd_hash": jd_hash,
-            "level": level
-        })
-        if exact:
-            logger.info(f"Cache HIT (exact hash) for level={level}")
-            return exact["questions"]
-        jd_embedding = await embedding_service.generate_embedding(jd_text)
-        all_cached = await db.db["interview_cache"].find({
-            "level": level
-        }).to_list(length=500)
-        for cached in all_cached:
-            cached_emb = cached.get("jd_embedding")
-            if not cached_emb:
-                continue
-            sim = self._cosine_similarity(jd_embedding, cached_emb)
-            if sim >= CACHE_SIMILARITY_THRESHOLD:
-                logger.info(f"Cache HIT (semantic, sim={sim:.3f}) for level={level}")
-                return cached["questions"]
-        return None
-
-    async def _save_cache(self, jd_text: str, level: str, questions: list):
-        jd_hash = await self._compute_jd_hash(jd_text)
-        jd_embedding = await embedding_service.generate_embedding(jd_text)
-        existing = await db.db["interview_cache"].find_one({
-            "jd_hash": jd_hash,
-            "level": level
-        })
-        if existing:
-            await db.db["interview_cache"].update_one(
-                {"_id": existing["_id"]},
-                {"$set": {"questions": questions, "updated_at": datetime.now().isoformat()}}
-            )
-            return
-        await db.db["interview_cache"].insert_one({
-            "jd_hash": jd_hash,
-            "jd_embedding": jd_embedding,
-            "level": level,
-            "questions": questions,
-            "created_at": datetime.now().isoformat()
-        })
-
-    def _cosine_similarity(self, a: list, b: list) -> float:
-        import numpy as np
-        a = np.array(a)
-        b = np.array(b)
-        dot = np.dot(a, b)
-        norm = np.linalg.norm(a) * np.linalg.norm(b)
-        if norm == 0:
-            return 0.0
-        return float(dot / norm)
 
     async def _call_openai_questions(self, jd_text: str, resume_text: str,
                                       level: str, count: int = 5,
@@ -241,34 +177,5 @@ Return ONLY a JSON object with the key "answer" containing the model answer."""
         except Exception as e:
             logger.error(f"Answer generation failed: {e}")
             return "Unable to generate answer at this time."
-
-    async def generate_follow_up(self, question: dict, answer: str,
-                                  resume_text: str, jd_text: str) -> str:
-        prompt = f"""You are an interviewer conducting a live interview. The candidate just answered your question, now ask a natural follow-up question.
-
-ORIGINAL QUESTION: {question.get("question")}
-CANDIDATE'S ANSWER: {answer[:2000]}
-CANDIDATE RESUME: {resume_text[:2000]}
-JOB DESCRIPTION: {jd_text[:2000]}
-
-Generate ONE follow-up question that:
-1. Digs deeper into the same topic
-2. Challenges the candidate's understanding
-3. Is conversational and natural
-4. Expects a practical example
-
-Return a JSON object with: {{"question": "the follow-up question text", "skill": "the skill/topic"}}"""
-        try:
-            response = await self.client.chat.completions.create(
-                model=settings.AI_MODEL,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.4,
-                response_format={"type": "json_object"}
-            )
-            data = json.loads(response.choices[0].message.content)
-            return data.get("question", "")
-        except Exception as e:
-            logger.error(f"Follow-up generation failed: {e}")
-            return ""
 
 interview_engine = InterviewEngine()
