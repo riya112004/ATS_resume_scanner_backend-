@@ -8,6 +8,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from recruiter.core.config import settings
@@ -61,6 +63,7 @@ async def _process_one(item: dict, worker_id: int):
     new_filename = item["new_filename"]
     jd_embedding = item.get("jd_embedding")
     job_description = item.get("job_description")
+    user_id = item.get("user_id")
 
     try:
         raw_text = await extract_text_from_file(file_path=temp_path, filename=orig_filename)
@@ -89,6 +92,10 @@ async def _process_one(item: dict, worker_id: int):
                 {"extracted_data.email": {"$regex": f"^{re.escape(str(parsed_data.email).strip())}$", "$options": "i"}}
             ]
         }
+        # Duplicates are per recruiter: another user's copy of the same candidate must not block
+        # this user's upload, or it would never appear in this user's searches.
+        if user_id:
+            duplicate_query = {"$and": [{"user_id": user_id}, duplicate_query]}
 
         existing = await db.db["recruiter's resume"].find_one(duplicate_query)
         if existing:
@@ -116,6 +123,7 @@ async def _process_one(item: dict, worker_id: int):
             match_score = await calculate_match_score(raw_text, job_description, jd_embedding=jd_embedding)
 
         await db.db["recruiter's resume"].insert_one({
+            "user_id": user_id,
             "identity_hash": identity_hash,
             "filename": orig_filename,
             "resumeURL": relative_url,
@@ -161,8 +169,16 @@ def _record_result(batch_id: str, result: dict):
 @router.post("/upload")
 async def upload_resumes(
     files: List[UploadFile] = File(...),
-    job_description: Optional[str] = Form(None)
+    job_description: Optional[str] = Form(None),
+    user_id: Optional[str] = Form(None),
 ):
+    user_id = user_id.strip() if user_id and user_id.strip() else None
+    if user_id:
+        try:
+            user_id = ObjectId(user_id)
+        except InvalidId as exc:
+            raise HTTPException(status_code=400, detail="user_id must be a valid MongoDB ObjectId.") from exc
+
     await _ensure_workers()
 
     batch_id = str(uuid.uuid4())
@@ -198,6 +214,7 @@ async def upload_resumes(
             "batch_id": batch_id,
             "jd_embedding": jd_embedding,
             "job_description": job_description,
+            "user_id": user_id,
         })
 
     # Step 2: Enqueue only first chunk, rest stays pending

@@ -5,6 +5,8 @@ from math import ceil
 from typing import Optional
 
 import numpy as np
+from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, HTTPException, Query
 
 from recruiter.core.config import settings
@@ -48,7 +50,8 @@ async def search_resumes(
     is_boolean: bool = Query(False),
     match_all: bool = Query(False),
     current_page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=1, le=100)
+    limit: int = Query(10, ge=1, le=100),
+    user_id: Optional[str] = Query(None),
 ):
     # Auto-detect Boolean syntax in job_title: only UPPERCASE operators count,
     # so "Research and Development Manager" stays a normal title search.
@@ -162,6 +165,15 @@ async def search_resumes(
         if combined_filters:
             mongo_filter = {"$and": combined_filters} if len(combined_filters) > 1 else combined_filters[0]
 
+    # --- Owner scope: with a user_id, only resumes that user uploaded are searched ---
+    user_id = user_id.strip() if user_id and user_id.strip() else None
+    if user_id:
+        try:
+            user_id = ObjectId(user_id)
+        except InvalidId as exc:
+            raise HTTPException(status_code=400, detail="user_id must be a valid MongoDB ObjectId.") from exc
+        mongo_filter = {"$and": [{"user_id": user_id}, mongo_filter]} if mongo_filter else {"user_id": user_id}
+
     # --- 3. EXECUTION & ACCURACY PRUNING ---
     collection = db.db["recruiter's resume"]
 
@@ -247,6 +259,8 @@ async def search_resumes(
         res.pop("embedding", None)
         res.pop("raw_content", None)
         res.pop("updated_at", None)
+        if res.get("user_id") is not None:
+            res["user_id"] = str(res["user_id"])
         scored_results.append(res)
 
     # Frequency-based match score (relative to the most keyword-rich resume), then sort
