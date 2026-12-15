@@ -337,14 +337,18 @@ class RecruiterScoringEngine:
         reqs = self.requirements_for(data, raw_text, ctx)
         res["requirements"] = reqs
         res["requirements_met"] = f'{sum(1 for r in reqs if r["status"] == "met")}/{len(reqs)}'
-        # Complete-phrase occurrences of every searched term in the resume (each term counted once).
-        seen, freq = set(), 0
+        # Complete-phrase occurrences of every searched keyword in the resume, per keyword
+        # (each keyword counted once even if it is both a skill and the title).
+        keyword_counts: Dict[str, int] = {}
         for r in reqs:
-            if r["type"] in ("skill", "title") and r["requirement"] not in seen:
-                seen.add(r["requirement"])
-                freq += r["occurrences"]
-        res["keyword_frequency"] = freq
-        res["match_score"] = round(self.coverage(reqs) * 100, 2) if reqs else res["relevance_score"]
+            if r["type"] in ("skill", "title") and r["requirement"] not in keyword_counts:
+                keyword_counts[r["requirement"]] = r["occurrences"]
+        res["keyword_counts"] = keyword_counts
+        res["keyword_frequency"] = sum(keyword_counts.values())
+        res["requirement_coverage"] = round(self.coverage(reqs) * 100, 2) if reqs else res["relevance_score"]
+        # Provisional: replaced by the frequency-based score in apply_frequency_scores() once every
+        # candidate is scored (it is relative to the most keyword-rich resume of the search).
+        res["match_score"] = res["requirement_coverage"]
 
         res["skill_match_count"] = len(matched_skills)
         # Requested skills/titles found as COMPLETE phrases. Sorted on first, so a complete-phrase match
@@ -355,18 +359,38 @@ class RecruiterScoringEngine:
         res["score_breakdown"] = {k: (round(v * 100, 2) if v is not None else None) for k, v in components.items()}
         return res
 
+    def apply_frequency_scores(self, results: List[Dict]) -> List[Dict]:
+        """
+        Frequency-based match score. Every searched keyword (each skill, boolean term and the title)
+        is counted individually in the resume; the counts are added up into keyword_frequency.
+        The resume with the most occurrences scores 100%, every other one proportionally less:
+            match_score = keyword_frequency / highest keyword_frequency in this search * 100
+        so 15 occurrences -> 100%, 10 -> 66.67%, 0 -> 0%.
+        Searches without keywords (only experience / location), or where no resume contains a
+        complete searched keyword, keep the requirement-coverage score.
+        """
+        max_freq = max((r.get("keyword_frequency", 0) for r in results if r.get("keyword_counts")), default=0)
+        if max_freq <= 0:
+            return results
+        for r in results:
+            if r.get("keyword_counts"):
+                r["match_score"] = round(r.get("keyword_frequency", 0) / max_freq * 100, 2)
+        return results
+
     def sort_results(self, results: List[Dict]) -> List[Dict]:
         """
-        1. Match score: share of the recruiter's requirements fulfilled (complete phrase > words only > missing)
-        2. Keyword frequency: searched phrases appearing more often rank higher (15 mentions > 13)
-        3. More requested phrases matched completely
-        4. Relevance score (skills > title > experience > other), then its parts in priority order.
+        1. Match score: frequency of the searched keywords (more occurrences rank higher: 15 > 10)
+        2. Keyword frequency (raw count, separates scores that round to the same value)
+        3. Requirement coverage: share of the recruiter's requirements fulfilled
+        4. More requested phrases matched completely
+        5. Relevance score (skills > title > experience > other), then its parts in priority order.
         """
         def key(x):
             b = x.get("score_breakdown", {}) or {}
             return (
                 -x.get("match_score", 0),
                 -x.get("keyword_frequency", 0),
+                -x.get("requirement_coverage", 0),
                 -x.get("phrase_match_count", 0),
                 -x.get("relevance_score", 0),
                 -(b.get("skills") or 0),

@@ -249,7 +249,9 @@ async def search_resumes(
         res.pop("updated_at", None)
         scored_results.append(res)
 
-    # Sort results (same weighted ranking for boolean and standard search)
+    # Frequency-based match score (relative to the most keyword-rich resume), then sort
+    # (same ranking for boolean and standard search)
+    recruiter_scoring.apply_frequency_scores(scored_results)
     final_list = recruiter_scoring.sort_results(scored_results)
 
     # --- Page-based Pagination Logic ---
