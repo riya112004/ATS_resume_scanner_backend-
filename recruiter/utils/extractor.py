@@ -1,10 +1,13 @@
+import asyncio
 import os
 import io
+import tempfile
 import pymupdf as fitz
 fitz.TOOLS.mupdf_warnings(False)  # suppress MuPDF xref errors
 import pytesseract
 from PIL import Image
 from docx import Document
+from recruiter.utils.office import convert_office_document
 
 # Set Tesseract Path for Windows/Linux
 if os.name == 'nt': # Windows
@@ -46,6 +49,8 @@ async def extract_text_from_file(file_path: str = None, file_content: bytes = No
         return await extract_image_text_with_ocr(file_path, file_content)
     elif ext == ".docx":
         return await extract_text_from_docx(file_path, file_content)
+    elif ext == ".doc":
+        return await extract_text_from_doc(file_path, file_content)
     elif ext == ".txt":
         if file_content is None:
             with open(file_path, "rb") as text_file:
@@ -56,10 +61,30 @@ async def extract_text_from_file(file_path: str = None, file_content: bytes = No
             return file_content.decode("utf-8-sig")
         except UnicodeDecodeError:
             return file_content.decode("cp1252")
-    elif ext == ".doc":
-        raise ValueError(".doc format is not yet supported. Please use .docx or .pdf.")
     else:
         raise ValueError(f"Unsupported file format: {ext}")
+
+async def extract_text_from_doc(file_path: str = None, file_content: bytes = None) -> str:
+    """Extract text from a legacy Word document using LibreOffice."""
+    with tempfile.TemporaryDirectory(prefix="resume-doc-") as temp_dir:
+        source_path = file_path
+        if file_content is not None:
+            source_path = os.path.join(temp_dir, "resume.doc")
+            with open(source_path, "wb") as source_file:
+                source_file.write(file_content)
+
+        if not source_path:
+            raise ValueError("A file path or file content is required for .doc extraction.")
+
+        text_path = await asyncio.to_thread(
+            convert_office_document, source_path, temp_dir, "txt:Text"
+        )
+        with open(text_path, "r", encoding="utf-8-sig", errors="replace") as text_file:
+            text = text_file.read().strip()
+
+    if not text:
+        raise ValueError("No readable text could be extracted from the .doc file.")
+    return text
 
 async def extract_image_text_with_ocr(file_path: str = None, file_content: bytes = None) -> str:
     """Extracts text directly from an image file."""

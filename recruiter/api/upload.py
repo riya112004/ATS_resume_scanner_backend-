@@ -81,7 +81,7 @@ async def _process_one(item: dict, worker_id: int):
         if invalid_name or invalid_email:
             logger.warning(f"Worker {worker_id} | INVALID - {orig_filename} (missing name/email)")
             os.remove(temp_path)
-            _record_result(batch_id, {"filename": orig_filename, "status": "invalid_resume", "message": "Invalid resume content. Please upload a valid resume PDF with candidate details."})
+            _record_result(batch_id, {"filename": orig_filename, "status": "invalid_resume", "message": "Invalid resume content. Please upload a readable resume with candidate details."})
             return
 
         identity_hash = generate_identity_hash(parsed_data.name, parsed_data.email)

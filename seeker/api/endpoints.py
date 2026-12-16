@@ -22,8 +22,13 @@ logger = logging.getLogger("seeker_api")
 logger.setLevel(logging.INFO)
 
 MAX_FILE_SIZE = 5 * 1024 * 1024
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
-ALLOWED_MIME_TYPES = {"application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"}
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".txt"}
+ALLOWED_MIME_TYPES = {
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+}
 
 def validate_jd(jd_text: str):
     """
@@ -80,12 +85,12 @@ async def analyze_seeker_resume(
     _, ext = os.path.splitext(resume_file.filename)
     if ext.lower() not in ALLOWED_EXTENSIONS:
         logger.warning(f"[{request_id}] VALIDATION FAILED - Invalid extension: {ext}")
-        raise HTTPException(status_code=415, detail="Only PDF, DOCX, and TXT files are allowed.")
+        raise HTTPException(status_code=415, detail="Only PDF, DOC, DOCX, and TXT files are allowed.")
 
     content_type = (resume_file.content_type or "").split(";", 1)[0].strip().lower()
     if content_type not in ALLOWED_MIME_TYPES:
         logger.warning(f"[{request_id}] VALIDATION FAILED - Invalid MIME type: {resume_file.content_type}")
-        raise HTTPException(status_code=415, detail="Invalid file type. Only PDF, DOCX, and TXT are allowed.")
+        raise HTTPException(status_code=415, detail="Invalid file type. Only PDF, DOC, DOCX, and TXT are allowed.")
 
     try:
         # 3. READ FILE INTO MEMORY

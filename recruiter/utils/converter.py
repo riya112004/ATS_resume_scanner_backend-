@@ -1,6 +1,8 @@
 import os
 import logging
+import asyncio
 from PIL import Image
+from recruiter.utils.office import convert_office_document
 
 logger = logging.getLogger("converter")
 
@@ -26,7 +28,15 @@ async def convert_to_pdf(file_path: str, filename: str):
             logger.error(f"Image to PDF conversion failed for {filename}: {e}")
             return file_path, filename
 
-    if ext in (".docx", ".doc"):
+    if ext == ".doc":
+        pdf_path = await asyncio.to_thread(
+            convert_office_document, file_path, os.path.dirname(file_path), "pdf"
+        )
+        os.remove(file_path)
+        logger.info(f"Converted {filename} to {pdf_filename}")
+        return pdf_path, pdf_filename
+
+    if ext == ".docx":
         try:
             from docx import Document
             from fpdf import FPDF
