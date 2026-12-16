@@ -7,6 +7,7 @@ fitz.TOOLS.mupdf_warnings(False)  # suppress MuPDF xref errors
 import pytesseract
 from PIL import Image
 from docx import Document
+from recruiter.utils.docx_text import docx_text_blocks
 from recruiter.utils.office import convert_office_document
 
 # Set Tesseract Path for Windows/Linux
@@ -150,18 +151,6 @@ async def extract_text_from_docx(file_path: str = None, file_content: bytes = No
         doc = Document(io.BytesIO(file_content))
     else:
         doc = Document(file_path)
-    parts = []
-    for para in doc.paragraphs:
-        t = para.text.strip()
-        if t:
-            parts.append(t)
-    for table in doc.tables:
-        for row in table.rows:
-            row_text = []
-            for cell in row.cells:
-                t = cell.text.strip()
-                if t:
-                    row_text.append(t)
-            if row_text:
-                parts.append(" | ".join(row_text))
-    return "\n".join(parts)
+    # Headers, body and footers in reading order, including text boxes, content controls and
+    # nested tables (doc.paragraphs / doc.tables only cover the top level of the body).
+    return "\n".join(docx_text_blocks(doc))

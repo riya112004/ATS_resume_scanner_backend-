@@ -40,25 +40,17 @@ async def convert_to_pdf(file_path: str, filename: str):
         try:
             from docx import Document
             from fpdf import FPDF
+            from recruiter.utils.docx_text import docx_text_blocks
             doc = Document(file_path)
             pdf = FPDF()
             pdf.add_page()
             pdf.set_auto_page_break(auto=True, margin=15)
             pdf.set_font("Helvetica", "", 11)
-            for para in doc.paragraphs:
-                text = para.text.strip()
-                if text:
-                    safe = text.encode("latin-1", "replace").decode("latin-1")
-                    pdf.multi_cell(0, 5, safe, new_x="LMARGIN", new_y="NEXT")
-                else:
-                    pdf.ln(2)
-            for table in doc.tables:
-                for row in table.rows:
-                    for cell in row.cells:
-                        t = cell.text.strip()
-                        if t:
-                            safe = t.encode("latin-1", "replace").decode("latin-1")
-                            pdf.multi_cell(0, 5, safe, new_x="LMARGIN", new_y="NEXT")
+            # Same text the parser reads: headers (contact details), body, footers, text boxes, tables.
+            for text in docx_text_blocks(doc):
+                safe = text.replace("\t", "    ").encode("latin-1", "replace").decode("latin-1")
+                pdf.multi_cell(0, 5, safe, new_x="LMARGIN", new_y="NEXT")
+                pdf.ln(2)
             pdf.output(pdf_path)
             if os.path.exists(pdf_path):
                 os.remove(file_path)
