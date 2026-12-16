@@ -60,7 +60,7 @@ async def convert_to_pdf(file_path: str, filename: str):
             logger.error(f"DOCX to PDF failed for {filename}: {e}")
             return file_path, filename
 
-    if ext == ".txt":
+    if ext in (".txt", ".rtf"):
         from fpdf import FPDF
         from recruiter.utils.extractor import extract_text_from_file
 

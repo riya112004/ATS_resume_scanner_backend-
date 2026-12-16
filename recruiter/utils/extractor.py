@@ -9,6 +9,7 @@ from PIL import Image
 from docx import Document
 from recruiter.utils.docx_text import docx_text_blocks
 from recruiter.utils.office import convert_office_document
+from striprtf.striprtf import rtf_to_text
 
 # Set Tesseract Path for Windows/Linux
 if os.name == 'nt': # Windows
@@ -52,6 +53,12 @@ async def extract_text_from_file(file_path: str = None, file_content: bytes = No
         return await extract_text_from_docx(file_path, file_content)
     elif ext == ".doc":
         return await extract_text_from_doc(file_path, file_content)
+    elif ext == ".rtf":
+        if file_content is None:
+            with open(file_path, "rb") as rtf_file:
+                file_content = rtf_file.read()
+        rtf_content = file_content.decode("latin-1")
+        return rtf_to_text(rtf_content, encoding="cp1252", errors="replace").strip()
     elif ext == ".txt":
         if file_content is None:
             with open(file_path, "rb") as text_file:
