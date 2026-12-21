@@ -10,6 +10,8 @@ from typing import Dict, Iterable, Optional, Tuple
 
 import numpy as np
 
+from recruiter.utils.phrase_match import collapse_text
+
 _FETCH_CHUNK = 1000
 
 # value: (updated_at, vector or None, vector norm)
@@ -53,3 +55,32 @@ class ResumeEmbeddingCache:
 
 
 resume_embedding_cache = ResumeEmbeddingCache()
+
+
+class ResumeTextCache:
+    """
+    In-memory cache of every resume's text, already normalised for matching (collapse_text).
+
+    raw_content is ~45% of a resume document (15 MB for 2,734 resumes) and was downloaded from
+    MongoDB on every search. Same rule as the embedding cache: keyed by `_id`, refetched when the
+    document's `updated_at` changes, so new and re-uploaded resumes are picked up automatically.
+    """
+
+    def __init__(self):
+        self._store: Dict[object, Tuple[object, str]] = {}
+
+    async def ensure(self, collection, docs: Iterable[Dict]) -> None:
+        missing = [d["_id"] for d in docs
+                   if (entry := self._store.get(d["_id"])) is None or entry[0] != d.get("updated_at")]
+        for i in range(0, len(missing), _FETCH_CHUNK):
+            chunk = missing[i:i + _FETCH_CHUNK]
+            async for e in collection.find({"_id": {"$in": chunk}}, {"raw_content": 1, "updated_at": 1}):
+                self._store[e["_id"]] = (e.get("updated_at"), collapse_text(e.get("raw_content") or ""))
+
+    def get(self, doc_id) -> str:
+        """Normalised text of a resume passed to ensure() (lowercase, whitespace collapsed)."""
+        entry = self._store.get(doc_id)
+        return entry[1] if entry else ""
+
+
+resume_text_cache = ResumeTextCache()

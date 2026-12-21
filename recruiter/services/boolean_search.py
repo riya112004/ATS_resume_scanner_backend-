@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Union
 
-from recruiter.utils.phrase_match import clean_term, contains, mongo_word_regex
+from recruiter.utils.phrase_match import clean_term, collapse_text, contains, mongo_word_regex
 
 MAX_QUERY_LENGTH = 1000
 MAX_TERMS = 100
@@ -353,8 +353,8 @@ class BooleanSearchEngine:
 
     @staticmethod
     def preprocess_text(text: str) -> str:
-        """Standardizes text for strict phrase matching."""
-        return " ".join((text or "").lower().split())
+        """Standardizes text for strict phrase matching (curly apostrophes count as straight ones)."""
+        return collapse_text(text)
 
     @staticmethod
     def phrase_exists(phrase: str, text: str) -> bool:

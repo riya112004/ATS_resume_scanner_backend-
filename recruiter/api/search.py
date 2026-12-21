@@ -12,10 +12,11 @@ from fastapi import APIRouter, HTTPException, Query
 from recruiter.core.config import settings
 from recruiter.core.database import db
 from recruiter.services.boolean_search import BooleanQueryError, boolean_engine
-from recruiter.services.embedding_cache import resume_embedding_cache
+from recruiter.services.embedding_cache import resume_embedding_cache, resume_text_cache
 from recruiter.services.embeddings import embedding_service
 from recruiter.services.scoring_engine import SearchContext, recruiter_scoring
-from recruiter.utils.phrase_match import clean_term, mongo_word_regex
+from recruiter.services.search_cache import collection_fingerprint, search_result_cache
+from recruiter.utils.phrase_match import NormText, clean_term, mongo_word_regex
 
 logger = logging.getLogger("recruiter_api")
 router = APIRouter()
@@ -177,6 +178,34 @@ async def search_resumes(
     # --- 3. EXECUTION & ACCURACY PRUNING ---
     collection = db.db["recruiter's resume"]
 
+    # Paging through the same search reuses its ranked result list while the collection is unchanged.
+    cache_key = (query if is_boolean else None, is_boolean, min_experience, max_experience, location,
+                 skills, job_title, match_all, str(user_id) if user_id else None)
+    fingerprint = await collection_fingerprint(collection)
+    final_list = search_result_cache.get(cache_key, fingerprint)
+    if final_list is None:
+        final_list = await _run_search(collection, mongo_filter, parsed_query, skills, job_title, location,
+                                       min_experience, max_experience)
+        search_result_cache.put(cache_key, fingerprint, final_list)
+
+    # --- Page-based Pagination Logic ---
+    total_count = len(final_list)
+    total_pages = ceil(total_count / limit) if total_count > 0 else 1
+    start_idx = (current_page - 1) * limit
+    paginated_results = final_list[start_idx : start_idx + limit]
+
+    return {
+        "metadata": {
+            "total_records": total_count, "total_pages": total_pages, "current_page": current_page, "limit": limit,
+            **({"boolean_query": parsed_query.canonical, "warnings": parsed_query.warnings} if parsed_query else {}),
+        },
+        "results": paginated_results
+    }
+
+
+async def _run_search(collection, mongo_filter, parsed_query, skills, job_title, location,
+                      min_experience, max_experience):
+    """Fetches, verifies and ranks every matching resume; returns the complete sorted result list."""
     scored_results = []
     # Strip boolean operators from embedding text so "NOT/AND/OR" don't distort semantic score
     if parsed_query:
@@ -188,16 +217,18 @@ async def search_resumes(
     async def _query_embedding():
         return await embedding_service.generate_embedding(search_emb_text) if search_emb_text else None
 
-    # Fetch resumes WITHOUT their embedding vectors (the largest field) while the query embedding is
-    # computed; vectors come from an in-memory cache that refetches only new/changed resumes.
+    # Fetch resumes WITHOUT their embedding vectors and text (the two largest fields) while the query
+    # embedding is computed; both come from in-memory caches that refetch only new/changed resumes.
     all_resumes, query_embedding = await asyncio.gather(
-        collection.find(mongo_filter, {"embedding": 0}).sort("extracted_data.experience", -1).to_list(length=10000),
+        collection.find(mongo_filter, {"embedding": 0, "raw_content": 0}).sort("extracted_data.experience", -1).to_list(length=10000),
         _query_embedding(),
     )
     query_vec = np.array(query_embedding) if query_embedding else None
     query_norm = float(np.linalg.norm(query_vec)) if query_vec is not None else 0.0
-    if query_vec is not None:
-        await resume_embedding_cache.ensure(collection, all_resumes)
+    await asyncio.gather(
+        resume_text_cache.ensure(collection, all_resumes),
+        resume_embedding_cache.ensure(collection, all_resumes) if query_vec is not None else asyncio.sleep(0),
+    )
     search_loc_parts = [p.strip() for p in location.split(",")] if location and is_valid_location_query(location) else []
 
     # Ranking context: Skills > Job Title > Experience > Other
@@ -229,11 +260,12 @@ async def search_resumes(
     all_boolean_terms = boolean_engine.extract_keywords(parsed_query) if parsed_query else []
 
     for res in all_resumes:
-        raw_text = res.get("raw_content", "")
+        # Resume text, already normalised once (lowercase, collapsed whitespace) and cached.
+        clean_text = resume_text_cache.get(res["_id"])
+        raw_text = NormText.from_collapsed(clean_text)  # == clean_term(raw_content), as scoring expects
 
         # Mandatory Strict Validation for Boolean Mode
         if parsed_query:
-            clean_text = boolean_engine.preprocess_text(raw_text)  # once, reused below
             eval_result = boolean_engine.evaluate_query(parsed_query, clean_text, preprocessed=True)
             if not eval_result.get("matched", False):
                 logger.debug("PRUNED - %s failed strict boolean evaluation.", res.get("filename"))
@@ -266,18 +298,4 @@ async def search_resumes(
     # Frequency-based match score (relative to the most keyword-rich resume), then sort
     # (same ranking for boolean and standard search)
     recruiter_scoring.apply_frequency_scores(scored_results)
-    final_list = recruiter_scoring.sort_results(scored_results)
-
-    # --- Page-based Pagination Logic ---
-    total_count = len(final_list)
-    total_pages = ceil(total_count / limit) if total_count > 0 else 1
-    start_idx = (current_page - 1) * limit
-    paginated_results = final_list[start_idx : start_idx + limit]
-
-    return {
-        "metadata": {
-            "total_records": total_count, "total_pages": total_pages, "current_page": current_page, "limit": limit,
-            **({"boolean_query": parsed_query.canonical, "warnings": parsed_query.warnings} if parsed_query else {}),
-        },
-        "results": paginated_results
-    }
+    return recruiter_scoring.sort_results(scored_results)

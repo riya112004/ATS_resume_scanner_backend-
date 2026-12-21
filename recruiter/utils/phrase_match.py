@@ -13,12 +13,33 @@ class NormText(str):
     def of(cls, text) -> "NormText":
         return text if isinstance(text, NormText) else cls(clean_term(text))
 
+    @classmethod
+    def from_collapsed(cls, text: str) -> "NormText":
+        """
+        For text that is already lowercased and whitespace-collapsed (BooleanSearchEngine.preprocess_text):
+        gives exactly clean_term(text) without lowercasing and splitting the whole resume again.
+        """
+        return cls(text.strip(_QUOTES + " "))
+
+
+# Curly apostrophes (Word's "Alzheimer’s") count as the straight one recruiters type ("alzheimer's").
+_APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
+
+
+def unify_apostrophes(text: str) -> str:
+    return text.translate(_APOSTROPHES)
+
+
+def collapse_text(text) -> str:
+    """Lowercase, curly apostrophes made straight, whitespace collapsed: the form all matching runs on."""
+    return " ".join(unify_apostrophes((text or "").lower()).split())
+
 
 def clean_term(term) -> str:
     """Lowercase, collapse whitespace, drop surrounding quotes: ' "Patient  Care" ' -> 'patient care'."""
     if isinstance(term, NormText):
         return term  # already clean - skip re-normalising large resume text
-    return " ".join(str(term or "").lower().split()).strip(_QUOTES + " ")
+    return " ".join(unify_apostrophes(str(term or "").lower()).split()).strip(_QUOTES + " ")
 
 
 @lru_cache(maxsize=4096)
@@ -32,6 +53,13 @@ def _may_match(term: str, text: str) -> bool:
     return all(w in text for w in _literal_words(term))
 
 
+# Separator between the words of a phrase in the MongoDB pattern. MongoDB's regex engine treats \s
+# as ASCII whitespace only, while the exact check in Python (str.split / re) also accepts Unicode
+# spaces. Resumes copied from Word/PDF often contain a no-break space ('customer\xa0service'):
+# without these characters MongoDB dropped such resumes before the exact check could see them.
+_MONGO_SEP = "[\\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000-]+"
+
+
 def _mongo_pattern(term: str) -> str:
     """
     Whole-word pattern for a complete term (the form sent to MongoDB).
@@ -39,11 +67,15 @@ def _mongo_pattern(term: str) -> str:
       - works for 'c++', '.net', 'node.js' (\\b would fail on symbols)
       - 'dev*' is a prefix wildcard: dev, devops, developer
     """
+    def word(w: str) -> str:
+        # The stored resume text is not normalised: an apostrophe may be straight or curly there.
+        return re.escape(w).replace("'", "['’‘]")
+
     if term.endswith("*"):
-        words = [re.escape(w) for w in term[:-1].split()]
-        return rf"(?<!\w){r'[\s-]+'.join(words)}\w*"
-    words = [re.escape(w) for w in term.split()]
-    return rf"(?<!\w){r'[\s-]+'.join(words)}(?!\w)"
+        words = [word(w) for w in term[:-1].split()]
+        return rf"(?<!\w){_MONGO_SEP.join(words)}\w*"
+    words = [word(w) for w in term.split()]
+    return rf"(?<!\w){_MONGO_SEP.join(words)}(?!\w)"
 
 
 @lru_cache(maxsize=2048)
