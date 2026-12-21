@@ -1,5 +1,20 @@
 import hashlib
 import re
+from typing import Optional
+
+
+def normalize_phone_number(phone: Optional[str]) -> Optional[str]:
+    """Return digits-only phone identity when it has enough digits to be useful."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return digits if len(digits) >= 6 else None
+
+
+def phone_number_match_pattern(phone: Optional[str]) -> Optional[str]:
+    """Build a regex matching a phone number despite spaces or punctuation."""
+    digits = normalize_phone_number(phone)
+    if not digits:
+        return None
+    return r"^\D*" + r"\D*".join(digits) + r"\D*$"
 
 def generate_identity_hash(name: str, email: str) -> str:
     """

@@ -12,7 +12,11 @@ from recruiter.core.database import db
 from recruiter.services.embeddings import embedding_service
 from recruiter.services.parser import parser as recruiter_parser
 from recruiter.utils.extractor import extract_text_from_file
-from recruiter.utils.hashing import generate_identity_hash
+from recruiter.utils.hashing import (
+    generate_identity_hash,
+    normalize_phone_number,
+    phone_number_match_pattern,
+)
 from seeker.services.analysis_manager import analysis_manager
 
 router = APIRouter()
@@ -137,12 +141,20 @@ async def analyze_seeker_resume(
         # 7. Generate Embedding + Save to Recruiter's Collection
         embedding = await embedding_service.generate_embedding(raw_text[:2000].strip())
         identity_hash = generate_identity_hash(parsed.name, parsed.email)
+        normalized_phone = normalize_phone_number(parsed.phone_number)
         
-        existing = await db.db["recruiter's resume"].find_one({"identity_hash": identity_hash})
+        duplicate_conditions = [{"identity_hash": identity_hash}]
+        phone_pattern = phone_number_match_pattern(parsed.phone_number)
+        if normalized_phone and phone_pattern:
+            duplicate_conditions.extend([
+                {"phone_normalized": normalized_phone},
+                {"extracted_data.phone_number": {"$regex": phone_pattern}},
+            ])
+        existing = await db.db["recruiter's resume"].find_one({"$or": duplicate_conditions})
         if existing:
             logger.info(f"[{request_id}] STEP 6 - Duplicate resume detected. Skipping DB save.")
         else:
-            await db.db["recruiter's resume"].insert_one({
+            resume_document = {
                 "identity_hash": identity_hash,
                 "filename": resume_file.filename,
                 "resumeURL": relative_url,
@@ -150,7 +162,10 @@ async def analyze_seeker_resume(
                 "embedding": embedding,
                 "raw_content": raw_text,
                 "updated_at": datetime.now(timezone.utc)
-            })
+            }
+            if normalized_phone:
+                resume_document["phone_normalized"] = normalized_phone
+            await db.db["recruiter's resume"].insert_one(resume_document)
             logger.info(f"[{request_id}] STEP 6 - Resume saved to recruiter collection.")
 
         # 8. Orchestrate ATS Analysis
@@ -178,6 +193,25 @@ async def analyze_seeker_resume(
         
         name = contact_info.get("name", "Unknown")
         email = contact_info.get("email", "Not Found")
+        invalid_name = not name or str(name).strip().lower() in ["unknown", "none", "null", "n/a", "na"]
+        invalid_email = (
+            not email
+            or str(email).strip().lower() in ["unknown", "none", "null", "n/a", "na", ""]
+            or not re.search(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(email).strip())
+        )
+
+        if invalid_name or invalid_email:
+            missing_fields = []
+            if invalid_name:
+                missing_fields.append("name")
+            if invalid_email:
+                missing_fields.append("valid email")
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid resume content. Missing or invalid candidate details: "
+                + ", ".join(missing_fields)
+                + ".",
+            )
         overall_score = analysis_data.get("overall_ats_score", 0)
 
         duration = time.time() - start_time

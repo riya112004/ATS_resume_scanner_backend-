@@ -9,6 +9,7 @@ from PIL import Image
 from docx import Document
 from recruiter.utils.docx_text import docx_text_blocks
 from recruiter.utils.office import convert_office_document
+from recruiter.utils.pdf_layout import page_text as layout_page_text
 from striprtf.striprtf import rtf_to_text
 
 # Set Tesseract Path for Windows/Linux
@@ -117,7 +118,9 @@ async def extract_text_from_pdf(file_path: str = None, file_content: bytes = Non
             doc = fitz.open(file_path)
             
         for page in doc:
-            page_text = page.get_text("text") 
+            # Reading order for multi-column / design-tool PDFs, letter-spaced headings as words.
+            # Normally ordered pages come back exactly as page.get_text("text").
+            page_text = layout_page_text(page)
             if page_text:
                 text += page_text + "\n"
     except Exception as e:

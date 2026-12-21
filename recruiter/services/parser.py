@@ -155,6 +155,12 @@ class _TextIndex:
         self.joined |= {a + b + c for a, b, c in zip(tokens, tokens[1:], tokens[2:])}
         self.digits = re.sub(r"\D", "", raw_text)
         self.no_space = re.sub(r"\s+", "", self.raw_lower)
+        # Letter-spaced headings ("J A M I I Y A  E V E N S") joined into one token each, so a value
+        # written that way is still found. Only runs of 4+ single characters are joined.
+        self.spaced_runs = {
+            m.group(0).replace(" ", "")
+            for m in re.finditer(r"(?<!\S)(?:[a-z0-9] ){3,}[a-z0-9](?!\S)", self.norm)
+        }
 
     @staticmethod
     def _norm(s: str) -> str:
@@ -168,7 +174,7 @@ class _TextIndex:
         if f" {needle} " in self.norm:
             return True
         squashed = needle.replace(" ", "")
-        if squashed in self.joined:
+        if squashed in self.joined or squashed in self.spaced_runs:
             return True
         return f" {squashed} " in self.norm
 
@@ -187,8 +193,32 @@ class _TextIndex:
         return bool(re.search(rf"['’‘/]\s?{yy}(?!\d)", self.raw_lower))
 
 
+def _display_name(name: Optional[str]) -> Optional[str]:
+    """
+    Names written in capitals or letter-spaced for a decorative heading are stored readably:
+    'JAMIIYA EVENS' -> 'Jamiiya Evens'. Names already in mixed case are kept exactly as written.
+    """
+    if not name:
+        return name
+    tokens = name.split()
+    if len(tokens) >= 4 and all(len(t) == 1 for t in tokens):
+        # 'J A M I I Y A   E V E N S': wider whitespace separates the words
+        name = " ".join(w.replace(" ", "") for w in re.split(r"\s{2,}", name.strip()))
+    name = " ".join(name.split())
+    if any(c.isalpha() for c in name) and name == name.upper():
+        name = re.sub(r"[^\W\d_]+", lambda m: m.group(0).capitalize(), name.lower())
+    return name
+
+
 def _is_blank(value) -> bool:
     return value is None or str(value).strip().lower() in {"", "unknown", "none", "null", "n/a", "na"}
+
+
+def is_valid_candidate_details(name, email) -> bool:
+    """Require a verifiable name and valid email on every uploaded resume."""
+    if _is_blank(name) or _is_blank(email):
+        return False
+    return bool(re.search(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(email).strip()))
 
 
 class AIParser:
@@ -362,7 +392,7 @@ class AIParser:
         warnings: List[str] = []
 
         # Contact details
-        name = self._verified_text(raw.get("name"), index, "name", warnings)
+        name = _display_name(self._verified_text(raw.get("name"), index, "name", warnings))
         email = None if _is_blank(raw.get("email")) else str(raw["email"]).strip()
         if email and not index.contains_verbatim(email):
             warnings.append(f"Dropped email '{email}': not found in resume text.")
@@ -374,6 +404,8 @@ class AIParser:
 
         # Location: each part kept only if literally written
         location_raw = self._verified_text(raw.get("location_raw"), index, "location", warnings)
+        if location_raw:
+            location_raw = re.sub(r"\s+([,.;])", r"\1", " ".join(location_raw.split()))  # "Raleigh , NC" -> "Raleigh, NC"
         city = self._verified_text(raw.get("city"), index, "city", warnings)
         state = self._verified_text(raw.get("state"), index, "state", warnings)
         country = self._verified_text(raw.get("country"), index, "country", warnings)
@@ -425,22 +457,20 @@ class AIParser:
                 continue
             work.append(entry)
 
-        # Validity check: refuse documents that are not resumes
-        has_name = bool(name)
-        has_email = bool(email)
-        has_phone = bool(phone)
-        has_skills = bool(skills)
-        has_education = bool(education)
-        has_experience = bool(work)
-        has_job_title = bool(job_title)
-        is_valid_resume = (
-            (has_name and has_email)
-            or (has_email and has_skills)
-            or (has_phone and has_skills and (has_education or has_experience))
-            or (has_name and has_skills and (has_education or has_experience or has_job_title))
-        )
-        if not is_valid_resume:
-            raise ValueError("Invalid resume content. Required candidate details were not found.")
+        # Validity check: a resume must contain a verifiable name and email.
+        if not is_valid_candidate_details(name, email):
+            missing = []
+            if _is_blank(name):
+                missing.append("name")
+            if _is_blank(email):
+                missing.append("email")
+            elif not re.search(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(email).strip()):
+                missing.append("valid email")
+            raise ValueError(
+                "Invalid resume content. Missing or invalid candidate details: "
+                + ", ".join(missing)
+                + "."
+            )
 
         # Total experience from verified dates
         exp_result = self._experience_from_entries(work, warnings)

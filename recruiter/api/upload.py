@@ -18,7 +18,11 @@ from recruiter.services.embeddings import embedding_service
 from recruiter.services.matching import calculate_match_score
 from recruiter.services.parser import parser
 from recruiter.utils.extractor import extract_text_from_file
-from recruiter.utils.hashing import generate_identity_hash
+from recruiter.utils.hashing import (
+    generate_identity_hash,
+    normalize_phone_number,
+    phone_number_match_pattern,
+)
 
 log_file = os.path.join(os.getcwd(), "activity.log")
 logging.basicConfig(
@@ -77,21 +81,42 @@ async def _process_one(item: dict, worker_id: int):
             not str(parsed_data.email)
             or str(parsed_data.email).strip().lower() in ["none", "null", "unknown", ""]
         )
-
         if invalid_name or invalid_email:
-            logger.warning(f"Worker {worker_id} | INVALID - {orig_filename} (missing name/email)")
+            missing_fields = []
+            if invalid_name:
+                missing_fields.append("name")
+            if invalid_email:
+                missing_fields.append("email")
+            logger.warning(
+                f"Worker {worker_id} | INVALID - {orig_filename} "
+                f"(missing: {', '.join(missing_fields)})"
+            )
             os.remove(temp_path)
-            _record_result(batch_id, {"filename": orig_filename, "status": "invalid_resume", "message": "Invalid resume content. Please upload a readable resume with candidate details."})
+            _record_result(
+                batch_id,
+                {
+                    "filename": orig_filename,
+                    "status": "invalid_resume",
+                    "message": "Invalid resume content. Name and email are required.",
+                    "missing_fields": missing_fields,
+                },
+            )
             return
 
         identity_hash = generate_identity_hash(parsed_data.name, parsed_data.email)
+        normalized_phone = normalize_phone_number(parsed_data.phone_number)
 
-        duplicate_query = {
-            "$or": [
-                {"identity_hash": identity_hash},
-                {"extracted_data.email": {"$regex": f"^{re.escape(str(parsed_data.email).strip())}$", "$options": "i"}}
-            ]
-        }
+        duplicate_conditions = [
+            {"identity_hash": identity_hash},
+            {"extracted_data.email": {"$regex": f"^{re.escape(str(parsed_data.email).strip())}$", "$options": "i"}},
+        ]
+        phone_pattern = phone_number_match_pattern(parsed_data.phone_number)
+        if normalized_phone and phone_pattern:
+            duplicate_conditions.extend([
+                {"phone_normalized": normalized_phone},
+                {"extracted_data.phone_number": {"$regex": phone_pattern}},
+            ])
+        duplicate_query = {"$or": duplicate_conditions}
         # Duplicates are per recruiter: another user's copy of the same candidate must not block
         # this user's upload, or it would never appear in this user's searches.
         if user_id:
@@ -122,7 +147,7 @@ async def _process_one(item: dict, worker_id: int):
         if job_description:
             match_score = await calculate_match_score(raw_text, job_description, jd_embedding=jd_embedding)
 
-        await db.db["recruiter's resume"].insert_one({
+        resume_document = {
             "user_id": user_id,
             "identity_hash": identity_hash,
             "filename": orig_filename,
@@ -131,7 +156,10 @@ async def _process_one(item: dict, worker_id: int):
             "embedding": embedding,
             "raw_content": raw_text,
             "updated_at": datetime.now(timezone.utc)
-        })
+        }
+        if normalized_phone:
+            resume_document["phone_normalized"] = normalized_phone
+        await db.db["recruiter's resume"].insert_one(resume_document)
 
         _record_result(batch_id, {"filename": orig_filename, "status": "success", "match_score": match_score, "identity_hash": identity_hash, "resumeURL": f"{settings.BASE_URL}{relative_url}"})
     except Exception as e:
